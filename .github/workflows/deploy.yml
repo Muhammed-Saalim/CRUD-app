@@ -1,0 +1,76 @@
+name: Deploy to ECS
+
+# Req 22.1 — Trigger on every push to the main branch
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    name: Build, Push, and Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── Step 1: Check out the repository ─────────────────────────────────────
+      # Req 22.2
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── Step 2: Configure AWS credentials ────────────────────────────────────
+      # Req 22.2
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+
+      # ── Step 3: Log in to Amazon ECR ─────────────────────────────────────────
+      # Req 22.2
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ── Step 4: Build and push Docker image to ECR ───────────────────────────
+      # Req 22.3
+      - name: Build, tag, and push Docker image to ECR
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: mycrudapp
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      # ── Step 5: Download the current ECS task definition ─────────────────────
+      # Req 22.4 — Fetch the live task definition so we can update only the image
+      - name: Download current ECS task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition mycrudapp \
+            --query taskDefinition \
+            > task-definition.json
+
+      # ── Step 6: Render a new task definition with the updated image ───────────
+      # Req 22.4
+      - name: Update ECS task definition with new image
+        id: render-task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: mycrudapp
+          image: ${{ steps.build-image.outputs.image }}
+
+      # ── Step 7: Deploy the updated task definition to ECS ────────────────────
+      # Req 22.4
+      - name: Deploy to ECS service
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v1
+        with:
+          task-definition: ${{ steps.render-task-def.outputs.task-definition }}
+          service: mycrudapp-service
+          cluster: mycrudapp-cluster
+          wait-for-service-stability: true
